@@ -756,6 +756,7 @@
     (asserts! (<= earn-bonus-rate u100) err-invalid-rate)
     (asserts! (<= redeem-bonus-rate u100) err-invalid-rate)
     (asserts! (> daily-earn-limit u0) err-invalid-amount)
+    (asserts! (<= min-points-required u1000000) err-invalid-amount) ;; Max 1M points for tier requirement
 
     (map-set tier-benefits
       { tier-level: tier-level }
