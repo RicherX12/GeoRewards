@@ -107,7 +107,7 @@
     customer: principal,
     business-id: uint,
     points-spent: uint,
-    redemption-code: (string-ascii 50),
+    redemption-code: uint,
     redemption-time: uint,
     expiry-time: uint,
     status: (string-ascii 20),
@@ -220,6 +220,11 @@
   )
 )
 
+;; Generate a simple redemption code using the redemption ID
+(define-private (generate-redemption-code (redemption-id uint))
+  (+ u1000000 redemption-id) ;; Simple code generation: 1000000 + redemption-id
+)
+
 ;; Read-only functions
 (define-read-only (get-business (business-id uint))
   (map-get? businesses { business-id: business-id })
@@ -263,6 +268,10 @@
 
 (define-read-only (get-transaction-count)
   (var-get transaction-counter)
+)
+
+(define-read-only (get-platform-fee-rate)
+  (var-get platform-fee-rate)
 )
 
 (define-read-only (is-business-owner (business-id uint) (user principal))
@@ -315,19 +324,14 @@
   (let
     (
       (new-business-id (+ (var-get business-counter) u1))
-      (validated-name name)
-      (validated-description description)
-      (validated-category category)
-      (validated-location location)
-      (validated-country country-code)
       (current-time (get-current-time))
     )
     ;; Validate inputs
-    (asserts! (is-valid-string-length validated-name u1 u100) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-description u10 u300) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-category u1 u50) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-location u1 u100) err-invalid-string-length)
-    (asserts! (is-valid-country-code validated-country) err-invalid-string-length)
+    (asserts! (is-valid-string-length name u1 u100) err-invalid-string-length)
+    (asserts! (is-valid-string-length description u10 u300) err-invalid-string-length)
+    (asserts! (is-valid-string-length category u1 u50) err-invalid-string-length)
+    (asserts! (is-valid-string-length location u1 u100) err-invalid-string-length)
+    (asserts! (is-valid-country-code country-code) err-invalid-string-length)
     (asserts! (is-valid-coordinates latitude longitude) err-invalid-coordinates)
     (asserts! (is-valid-rate earn-rate) err-invalid-rate)
     (asserts! (is-valid-rate redeem-rate) err-invalid-rate)
@@ -337,13 +341,13 @@
       { business-id: new-business-id }
       {
         owner: tx-sender,
-        name: validated-name,
-        description: validated-description,
-        category: validated-category,
-        location: validated-location,
+        name: name,
+        description: description,
+        category: category,
+        location: location,
         latitude: latitude,
         longitude: longitude,
-        country-code: validated-country,
+        country-code: country-code,
         earn-rate: earn-rate,
         redeem-rate: redeem-rate,
         tier-level: u1,
@@ -368,20 +372,19 @@
 (define-public (create-customer-account (username (string-ascii 50)))
   (let
     (
-      (validated-username username)
       (current-time (get-current-time))
     )
     ;; Check if account already exists
     (asserts! (is-none (get-customer-account tx-sender)) err-already-exists)
 
     ;; Validate inputs
-    (asserts! (is-valid-string-length validated-username u1 u50) err-invalid-string-length)
+    (asserts! (is-valid-string-length username u1 u50) err-invalid-string-length)
 
     ;; Create customer account
     (map-set customer-accounts
       { customer: tx-sender }
       {
-        username: validated-username,
+        username: username,
         total-points-earned: u0,
         total-points-spent: u0,
         current-balance: u0,
@@ -406,7 +409,6 @@
       (new-transaction-id (+ (var-get transaction-counter) u1))
       (business (unwrap! (get-business business-id) err-not-found))
       (customer-account (unwrap! (get-customer-account tx-sender) err-not-found))
-      (business-owner (get owner business))
       (earn-rate (get earn-rate business))
       (customer-tier (get tier-level customer-account))
       (tier-bonus (match (get-tier-benefit customer-tier)
@@ -513,9 +515,6 @@
     (
       (new-reward-id (+ (var-get reward-counter) u1))
       (business (unwrap! (get-business business-id) err-not-found))
-      (validated-title title)
-      (validated-description description)
-      (validated-type reward-type)
       (current-time (get-current-time))
       (expiry-time (+ current-time expiry-duration))
     )
@@ -524,23 +523,23 @@
 
     ;; Validate inputs
     (asserts! (get active business) err-business-inactive)
-    (asserts! (is-valid-string-length validated-title u1 u100) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-description u10 u300) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-type u1 u30) err-invalid-string-length)
+    (asserts! (is-valid-string-length title u1 u100) err-invalid-string-length)
+    (asserts! (is-valid-string-length description u10 u300) err-invalid-string-length)
+    (asserts! (is-valid-string-length reward-type u1 u30) err-invalid-string-length)
     (asserts! (> points-required u0) err-invalid-amount)
     (asserts! (> max-redemptions u0) err-invalid-amount)
     (asserts! (> expiry-duration u0) err-invalid-timestamp)
-    (asserts! (<= min-tier-required u5) err-invalid-tier)
+    (asserts! (and (>= min-tier-required u1) (<= min-tier-required u5)) err-invalid-tier)
 
     ;; Create reward
     (map-set business-rewards
       { reward-id: new-reward-id }
       {
         business-id: business-id,
-        title: validated-title,
-        description: validated-description,
+        title: title,
+        description: description,
         points-required: points-required,
-        reward-type: validated-type,
+        reward-type: reward-type,
         max-redemptions: max-redemptions,
         current-redemptions: u0,
         expiry-time: expiry-time,
@@ -568,7 +567,7 @@
       (points-required (get points-required reward))
       (customer-account (unwrap! (get-customer-account tx-sender) err-not-found))
       (current-time (get-current-time))
-      (redemption-code (concat "GEO" (int-to-ascii new-redemption-id)))
+      (redemption-code (generate-redemption-code new-redemption-id))
       (expiry-time (+ current-time u86400)) ;; 24 hours to use
     )
     ;; Check if reward can be redeemed
@@ -611,6 +610,18 @@
       })
     )
 
+    ;; Update business stats
+    (match (get-business business-id)
+      business-data
+      (map-set businesses
+        { business-id: business-id }
+        (merge business-data {
+          total-points-redeemed: (+ (get total-points-redeemed business-data) points-required)
+        })
+      )
+      false ;; This should not happen due to previous validations
+    )
+
     ;; Update counters and time
     (var-set redemption-counter new-redemption-id)
     (increment-time)
@@ -632,11 +643,12 @@
     (asserts! (get active sender-account) err-not-authorized)
     (asserts! (get active recipient-account) err-not-authorized)
     (asserts! (> amount u0) err-invalid-amount)
+    (asserts! (not (is-eq tx-sender recipient)) err-invalid-amount)
 
     ;; Transfer points
     (try! (ft-transfer? geo-points amount tx-sender recipient))
 
-    ;; Create transaction records
+    ;; Create transaction records for sender
     (map-set point-transactions
       { transaction-id: new-transaction-id }
       {
@@ -648,29 +660,62 @@
         reward-id: none,
         transaction-time: current-time,
         status: "COMPLETED",
-        notes: "Points transferred to customer"
+        notes: "Points transferred out"
       }
     )
 
-    (map-set point-transactions
-      { transaction-id: (+ new-transaction-id u1) }
-      {
-        customer: recipient,
-        business-id: u0,
-        transaction-type: "TRANSFER_IN",
-        points-amount: amount,
-        purchase-amount: none,
-        reward-id: none,
-        transaction-time: current-time,
-        status: "COMPLETED",
-        notes: "Points received from customer"
-      }
+    ;; Create transaction record for recipient
+    (let ((recipient-transaction-id (+ new-transaction-id u1)))
+      (map-set point-transactions
+        { transaction-id: recipient-transaction-id }
+        {
+          customer: recipient,
+          business-id: u0,
+          transaction-type: "TRANSFER_IN",
+          points-amount: amount,
+          purchase-amount: none,
+          reward-id: none,
+          transaction-time: current-time,
+          status: "COMPLETED",
+          notes: "Points transferred in"
+        }
+      )
+
+      ;; Update transaction counter and time
+      (var-set transaction-counter recipient-transaction-id)
     )
 
-    ;; Update transaction counter and time
-    (var-set transaction-counter (+ new-transaction-id u1))
     (increment-time)
 
+    (ok true)
+  )
+)
+
+;; Mark redemption as used
+(define-public (mark-redemption-used (redemption-id uint))
+  (let
+    (
+      (redemption (unwrap! (get-redemption redemption-id) err-not-found))
+      (business-id (get business-id redemption))
+      (current-time (get-current-time))
+    )
+    ;; Check if caller is business owner
+    (asserts! (is-business-owner business-id tx-sender) err-not-authorized)
+
+    ;; Check if redemption is still active
+    (asserts! (is-eq (get status redemption) "ACTIVE") err-reward-unavailable)
+    (asserts! (> (get expiry-time redemption) current-time) err-reward-expired)
+
+    ;; Update redemption status
+    (map-set reward-redemptions
+      { redemption-id: redemption-id }
+      (merge redemption {
+        status: "USED",
+        used-time: (some current-time)
+      })
+    )
+
+    (increment-time)
     (ok true)
   )
 )
@@ -703,25 +748,24 @@
     (redeem-bonus-rate uint)
     (daily-earn-limit uint)
     (special-benefits (string-ascii 200)))
-  (let
-    (
-      (validated-name tier-name)
-      (validated-benefits special-benefits)
-    )
+  (begin
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
-    (asserts! (<= tier-level u5) err-invalid-tier)
-    (asserts! (is-valid-string-length validated-name u1 u30) err-invalid-string-length)
-    (asserts! (is-valid-string-length validated-benefits u0 u200) err-invalid-string-length)
+    (asserts! (and (>= tier-level u1) (<= tier-level u5)) err-invalid-tier)
+    (asserts! (is-valid-string-length tier-name u1 u30) err-invalid-string-length)
+    (asserts! (is-valid-string-length special-benefits u0 u200) err-invalid-string-length)
+    (asserts! (<= earn-bonus-rate u100) err-invalid-rate)
+    (asserts! (<= redeem-bonus-rate u100) err-invalid-rate)
+    (asserts! (> daily-earn-limit u0) err-invalid-amount)
 
     (map-set tier-benefits
       { tier-level: tier-level }
       {
-        tier-name: validated-name,
+        tier-name: tier-name,
         min-points-required: min-points-required,
         earn-bonus-rate: earn-bonus-rate,
         redeem-bonus-rate: redeem-bonus-rate,
         daily-earn-limit: daily-earn-limit,
-        special-benefits: validated-benefits
+        special-benefits: special-benefits
       }
     )
 
@@ -735,6 +779,45 @@
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (asserts! (<= new-fee-rate u1000) err-invalid-rate) ;; Max 10%
     (var-set platform-fee-rate new-fee-rate)
+    (ok true)
+  )
+)
+
+;; Deactivate business (owner or business owner)
+(define-public (deactivate-business (business-id uint))
+  (let
+    (
+      (business (unwrap! (get-business business-id) err-not-found))
+    )
+    (asserts! (or (is-eq tx-sender contract-owner) (is-eq tx-sender (get owner business))) err-not-authorized)
+
+    (map-set businesses
+      { business-id: business-id }
+      (merge business { active: false })
+    )
+
+    (ok true)
+  )
+)
+
+;; Update business rates (business owner only)
+(define-public (update-business-rates (business-id uint) (new-earn-rate uint) (new-redeem-rate uint))
+  (let
+    (
+      (business (unwrap! (get-business business-id) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get owner business)) err-not-authorized)
+    (asserts! (is-valid-rate new-earn-rate) err-invalid-rate)
+    (asserts! (is-valid-rate new-redeem-rate) err-invalid-rate)
+
+    (map-set businesses
+      { business-id: business-id }
+      (merge business {
+        earn-rate: new-earn-rate,
+        redeem-rate: new-redeem-rate
+      })
+    )
+
     (ok true)
   )
 )
